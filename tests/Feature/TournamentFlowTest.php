@@ -7,6 +7,7 @@ use App\Models\Player;
 use App\Models\Team;
 use App\Models\Tournament;
 use App\Models\User;
+use App\Services\BracketBuilder;
 use App\Services\TournamentDraw;
 use App\Services\TournamentProgress;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -46,6 +47,16 @@ class TournamentFlowTest extends TestCase
             return $n * ($n - 1) / 2;
         });
         $this->assertSame((int) $expected, $groupGames);
+
+        // Numérotation = ordre jouable : un match passe après ceux qui l'alimentent.
+        $bracketGames = $tournament->games()->where('stage', '!=', Game::STAGE_GROUP)->get()->keyBy('id');
+        foreach ($bracketGames as $game) {
+            foreach (['winner_to_game_id', 'loser_to_game_id'] as $link) {
+                if ($game->{$link}) {
+                    $this->assertLessThan($bracketGames[$game->{$link}]->number, $game->number);
+                }
+            }
+        }
 
         $this->playEverything($tournament);
 
@@ -233,6 +244,41 @@ class TournamentFlowTest extends TestCase
         $this->getJson("/api/tournaments/{$tournament->id}")->assertOk();
         $this->postJson("/api/tournaments/{$tournament->id}/draw")->assertUnauthorized();
         $this->postJson('/api/tournaments', ['name' => 'X'])->assertUnauthorized();
+    }
+
+    public function test_loser_bracket_is_played_before_the_winner_final(): void
+    {
+        // Retours du 2026-11-30 : Espoirs tours 1, 2 et demi avant la finale Champions.
+        $tournament = $this->makeTournament(8, 2, 2, 2);
+        app(TournamentDraw::class)->run($tournament);
+
+        $order = $tournament->games()->where('stage', '!=', Game::STAGE_GROUP)->get()
+            ->map(fn (Game $g) => "{$g->stage}{$g->round}")->all();
+        $this->assertSame([
+            'winner1', 'winner1', 'loser1', 'loser1', 'loser2', 'loser2', 'loser3',
+            'winner2', 'loser4', 'final1',
+        ], $order);
+    }
+
+    public function test_renumber_reorders_an_existing_bracket(): void
+    {
+        $tournament = $this->makeTournament(8, 2, 2, 2);
+        app(TournamentDraw::class)->run($tournament);
+        $bracket = fn () => $tournament->games()->where('stage', '!=', Game::STAGE_GROUP)->get()
+            ->map(fn (Game $g) => "{$g->stage}{$g->round}")->all();
+        $expected = $bracket();
+
+        // Ancienne numérotation : tout le WB, puis tout le LB, puis la finale.
+        $games = $tournament->games()->where('stage', '!=', Game::STAGE_GROUP)->get()
+            ->sortBy(fn (Game $g) => [['winner' => 0, 'loser' => 1, 'final' => 2][$g->stage], $g->round, $g->position])
+            ->values();
+        $first = $games->min('number');
+        $games->each(fn (Game $g) => $g->update(['number' => $g->number + 100]));
+        $games->each(fn (Game $g, int $i) => $g->update(['number' => $first + $i]));
+        $this->assertNotSame($expected, $bracket());
+
+        BracketBuilder::renumber($tournament);
+        $this->assertSame($expected, $bracket());
     }
 
     public function test_bracket_result_cannot_change_once_next_game_is_played(): void

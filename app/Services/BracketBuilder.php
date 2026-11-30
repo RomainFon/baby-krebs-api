@@ -6,6 +6,7 @@ use App\Models\Game;
 use App\Models\Pool;
 use App\Models\Tournament;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Génère le squelette de la phase finale en double élimination, dès le tirage
@@ -215,15 +216,12 @@ class BracketBuilder
 
     private function persist(Tournament $tournament, int $firstNumber): void
     {
-        // Ordre d'affichage / de numérotation : WB, puis LB, puis finale, tour
-        // par tour.
-        $stageOrder = [Game::STAGE_WINNER => 0, Game::STAGE_LOSER => 1, Game::STAGE_FINAL => 2];
-        $indexes = array_keys($this->specs);
-        usort($indexes, fn ($x, $y) => [
-            $stageOrder[$this->specs[$x]['stage']], $this->specs[$x]['round'], $this->specs[$x]['position'],
-        ] <=> [
-            $stageOrder[$this->specs[$y]['stage']], $this->specs[$y]['round'], $this->specs[$y]['position'],
-        ]);
+        $indexes = self::playOrder(array_map(fn (array $spec) => [
+            'stage' => $spec['stage'],
+            'round' => $spec['round'],
+            'position' => $spec['position'],
+            'loser_to' => $spec['loser_to'][0] ?? null,
+        ], $this->specs));
 
         $ids = [];
         $number = $firstNumber;
@@ -254,5 +252,99 @@ class BracketBuilder
                 Game::whereKey($ids[$i])->update($links);
             }
         }
+    }
+
+    /**
+     * Ordre de jeu (et de numérotation) de la phase finale, demande du
+     * 2026-11-30 : 1er tour de la Ligue des champions, puis la Ligue des
+     * espoirs tour par tour ; un tour suivant des Champions ne passe que
+     * juste avant le premier tour Espoirs qui attend ses perdants (la finale
+     * Champions arrive donc après la demi-finale Espoirs). Grande finale en
+     * dernier. Dans un tour : par position.
+     *
+     * @param  array<int|string, array{stage: string, round: int, position: int, loser_to: int|string|null}>  $games
+     * @return list<int|string> clés de $games dans l'ordre de jeu
+     */
+    public static function playOrder(array $games): array
+    {
+        $byRound = [];
+        foreach ($games as $key => $game) {
+            $byRound[$game['stage']][$game['round']][$game['position']] = $key;
+        }
+        foreach ($byRound as &$rounds) {
+            ksort($rounds);
+            foreach ($rounds as &$keys) {
+                ksort($keys);
+            }
+            unset($keys);
+        }
+        unset($rounds);
+
+        $wbRounds = $byRound[Game::STAGE_WINNER] ?? [];
+        $order = [];
+        $wbDone = 0;
+        $playWbUpTo = function (int $round) use (&$order, &$wbDone, $wbRounds) {
+            foreach ($wbRounds as $r => $keys) {
+                if ($r > $wbDone && $r <= $round) {
+                    array_push($order, ...array_values($keys));
+                    $wbDone = $r;
+                }
+            }
+        };
+
+        $playWbUpTo(1);
+        foreach ($byRound[Game::STAGE_LOSER] ?? [] as $keys) {
+            // Tours Champions dont les perdants descendent dans ce tour Espoirs.
+            $needed = 0;
+            foreach ($wbRounds as $r => $wbKeys) {
+                foreach ($wbKeys as $wbKey) {
+                    if (in_array($games[$wbKey]['loser_to'], $keys, true)) {
+                        $needed = max($needed, $r);
+                    }
+                }
+            }
+            $playWbUpTo($needed);
+            array_push($order, ...array_values($keys));
+        }
+        $playWbUpTo(PHP_INT_MAX);
+        foreach ($byRound[Game::STAGE_FINAL] ?? [] as $keys) {
+            array_push($order, ...array_values($keys));
+        }
+
+        return $order;
+    }
+
+    /**
+     * Renumérote la phase finale d'un tournoi déjà tiré selon playOrder(),
+     * en gardant les mêmes numéros (seul leur ordre change).
+     */
+    public static function renumber(Tournament $tournament): void
+    {
+        $games = Game::query()
+            ->where('tournament_id', $tournament->id)
+            ->where('stage', '!=', Game::STAGE_GROUP)
+            ->get()
+            ->keyBy('id');
+        if ($games->isEmpty()) {
+            return;
+        }
+
+        $order = self::playOrder($games->map(fn (Game $g) => [
+            'stage' => $g->stage,
+            'round' => $g->round,
+            'position' => $g->position,
+            'loser_to' => $g->loser_to_game_id,
+        ])->all());
+        $numbers = $games->pluck('number')->sort()->values();
+
+        // Deux passes : (tournament_id, number) est unique.
+        DB::transaction(function () use ($games, $order, $numbers) {
+            foreach ($games as $game) {
+                Game::whereKey($game->id)->update(['number' => $game->number + 10000]);
+            }
+            foreach ($order as $i => $id) {
+                Game::whereKey($id)->update(['number' => $numbers[$i]]);
+            }
+        });
     }
 }
