@@ -1,0 +1,149 @@
+<?php
+
+namespace App\Services;
+
+use App\Models\LeagueGame;
+use App\Models\Season;
+
+/**
+ * Elo d'une saison de ligue, recalculé à la volée en rejouant dans l'ordre
+ * les matchs qui comptent (confirmés ou validés au bout de 48 h) : corriger
+ * ou supprimer un match recalcule tout, sans table de notes à maintenir.
+ *
+ * - Tout le monde part à START. Force d'un côté = moyenne de ses 2 joueurs,
+ *   résultat attendu = formule Elo classique (400 points d'écart ≈ 10 contre 1).
+ * - Gain d'un joueur = K × écart × (résultat − attendu), K plus fort pendant
+ *   les PROVISIONAL_GAMES premiers matchs pour trouver vite son niveau.
+ * - Écart de score : ×1 pour une victoire d'un but, ×2 pour une fanny.
+ * - Classement à partir de MIN_GAMES matchs (« en placement » avant).
+ * - Même calcul par poste : Elo attaquant / défenseur, la force d'un côté
+ *   étant alors (Elo attaquant de l'attaquant + Elo défenseur du gardien) / 2.
+ */
+class LeagueRatings
+{
+    public const START = 1000;
+
+    public const K = 24;
+
+    public const PROVISIONAL_K = 40;
+
+    public const PROVISIONAL_GAMES = 10;
+
+    public const MIN_GAMES = 5;
+
+    /** @var array<int, array<string, mixed>> */
+    private array $players = [];
+
+    /** @var array<int, array<int, int>> gain de chaque joueur, par match */
+    private array $deltas = [];
+
+    /**
+     * @return array{players: array<int, array<string, mixed>>, deltas: array<int, array<int, int>>}
+     */
+    public function compute(Season $season): array
+    {
+        $this->players = [];
+        $this->deltas = [];
+
+        $games = $season->games()->counted()
+            ->orderBy('played_on')->orderBy('created_at')->orderBy('id')
+            ->get();
+
+        foreach ($games as $game) {
+            $this->play($game, $season->target_score);
+        }
+
+        foreach ($this->players as &$line) {
+            $line['elo'] = (int) round($line['elo']);
+            foreach (['attacker', 'keeper'] as $post) {
+                $line[$post]['elo'] = (int) round($line[$post]['elo']);
+            }
+        }
+        unset($line);
+
+        return ['players' => $this->players, 'deltas' => $this->deltas];
+    }
+
+    /** Résultat attendu du côté de force $ra face à $rb (entre 0 et 1). */
+    public static function expected(float $ra, float $rb): float
+    {
+        return 1 / (1 + 10 ** (($rb - $ra) / 400));
+    }
+
+    /** Multiplicateur d'écart : 1 pour un but d'écart, 2 pour une fanny. */
+    public static function margin(int $diff, int $target): float
+    {
+        return $target > 1 ? 1 + (abs($diff) - 1) / ($target - 1) : 1.0;
+    }
+
+    public static function kFactor(int $gamesPlayed): int
+    {
+        return $gamesPlayed < self::PROVISIONAL_GAMES ? self::PROVISIONAL_K : self::K;
+    }
+
+    private function play(LeagueGame $game, int $target): void
+    {
+        $margin = self::margin($game->score_a - $game->score_b, $target);
+        $resultA = $game->score_a > $game->score_b ? 1.0 : 0.0;
+        $sides = [
+            'a' => ['keeper' => $game->a_keeper_id, 'attacker' => $game->a_attacker_id, 'for' => $game->score_a, 'against' => $game->score_b, 'result' => $resultA],
+            'b' => ['keeper' => $game->b_keeper_id, 'attacker' => $game->b_attacker_id, 'for' => $game->score_b, 'against' => $game->score_a, 'result' => 1 - $resultA],
+        ];
+        foreach ($sides as $side) {
+            $this->ensure($side['keeper']);
+            $this->ensure($side['attacker']);
+        }
+
+        // Forces avant le match (général et par poste).
+        $overall = [];
+        $byPost = [];
+        foreach ($sides as $key => $side) {
+            $overall[$key] = ($this->players[$side['keeper']]['elo'] + $this->players[$side['attacker']]['elo']) / 2;
+            $byPost[$key] = ($this->players[$side['keeper']]['keeper']['elo'] + $this->players[$side['attacker']]['attacker']['elo']) / 2;
+        }
+
+        foreach ($sides as $key => $side) {
+            $other = $key === 'a' ? 'b' : 'a';
+            $surprise = $side['result'] - self::expected($overall[$key], $overall[$other]);
+            $postSurprise = $side['result'] - self::expected($byPost[$key], $byPost[$other]);
+            $won = $side['result'] === 1.0;
+
+            foreach (['keeper', 'attacker'] as $post) {
+                $line = &$this->players[$side[$post]];
+
+                $delta = self::kFactor($line['games']) * $margin * $surprise;
+                $line['elo'] += $delta;
+                $line['games']++;
+                $line['wins'] += (int) $won;
+                $line['losses'] += (int) ! $won;
+                $line['goals_for'] += $side['for'];
+                $line['goals_against'] += $side['against'];
+                $line['last_delta'] = (int) round($delta);
+                $this->deltas[$game->id][$side[$post]] = (int) round($delta);
+
+                $postLine = &$line[$post];
+                $postLine['elo'] += self::kFactor($postLine['games']) * $margin * $postSurprise;
+                $postLine['games']++;
+                $postLine['wins'] += (int) $won;
+
+                unset($line, $postLine);
+            }
+        }
+    }
+
+    private function ensure(int $playerId): void
+    {
+        $post = ['elo' => (float) self::START, 'games' => 0, 'wins' => 0];
+        $this->players[$playerId] ??= [
+            'elo' => (float) self::START,
+            'games' => 0,
+            'wins' => 0,
+            'losses' => 0,
+            'goals_for' => 0,
+            'goals_against' => 0,
+            'last_delta' => null,
+            'attacker' => $post,
+            'keeper' => $post,
+        ];
+    }
+}

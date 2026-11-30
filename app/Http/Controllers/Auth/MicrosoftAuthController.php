@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Auth;
 
 use App\Http\Controllers\Controller;
+use App\Models\Player;
 use App\Models\User;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Support\Facades\Auth;
@@ -12,12 +13,16 @@ use Laravel\Socialite\Facades\Socialite;
 // Déclaré dans routes/web.php (pas api.php) : voir le commentaire sur ces
 // routes.
 //
-// Accès fermé : aucune création de compte à la volée. La connexion Microsoft
-// ne fonctionne que si l'email du compte Microsoft correspond à un admin déjà
-// existant (créé avec `php artisan baby:create-admin`) : la table users fait
-// office de liste blanche.
+// Depuis les ligues (2026-11-30), toute l'entreprise se connecte : un compte
+// Microsoft inconnu devient un compte joueur. Uniquement si le SSO est limité
+// à l'annuaire de l'entreprise (MICROSOFT_TENANT_ID = ID de l'annuaire) :
+// avec un tenant générique (`common`, `organizations`, `consumers`), n'importe
+// quel compte Microsoft pourrait s'authentifier, on retombe donc sur la liste
+// blanche (comptes déjà existants seulement).
 class MicrosoftAuthController extends Controller
 {
+    private const GENERIC_TENANTS = ['common', 'organizations', 'consumers'];
+
     public function redirect(): RedirectResponse
     {
         return Socialite::driver('microsoft')->redirect();
@@ -25,7 +30,8 @@ class MicrosoftAuthController extends Controller
 
     public function callback(): RedirectResponse
     {
-        $login = config('app.frontend_url').'/login';
+        $front = config('app.frontend_url');
+        $login = $front.'/login';
 
         try {
             $microsoftUser = Socialite::driver('microsoft')->user();
@@ -48,7 +54,15 @@ class MicrosoftAuthController extends Controller
             ?? User::query()->whereIn(DB::raw('lower(email)'), $emails)->first();
 
         if (! $user) {
-            return redirect($login.'?error=unauthorized');
+            if (! self::opensAccounts() || $emails->isEmpty()) {
+                return redirect($login.'?error=unauthorized');
+            }
+            $user = User::create([
+                'name' => $microsoftUser->getName() ?: $emails->first(),
+                'email' => $emails->first(),
+                'is_admin' => false,
+                'player_id' => self::unclaimedPlayerNamed($microsoftUser->getName())?->id,
+            ]);
         }
 
         if ($user->microsoft_id !== $microsoftUser->getId()) {
@@ -58,6 +72,24 @@ class MicrosoftAuthController extends Controller
         Auth::login($user, remember: true);
         request()->session()->regenerate();
 
-        return redirect(config('app.frontend_url').'/admin');
+        return redirect($front.($user->is_admin ? '/admin' : '/ligue'));
+    }
+
+    /** Création de comptes joueurs : seulement avec le tenant de l'entreprise. */
+    public static function opensAccounts(): bool
+    {
+        $tenant = mb_strtolower((string) config('services.microsoft.tenant'));
+
+        return $tenant !== '' && ! in_array($tenant, self::GENERIC_TENANTS, true);
+    }
+
+    // Rattachement automatique si un joueur porte exactement le nom du compte
+    // Microsoft et n'est pas déjà pris ; sinon le joueur choisit au premier
+    // passage (« Je suis… »).
+    private static function unclaimedPlayerNamed(?string $name): ?Player
+    {
+        $player = $name ? Player::findByName($name) : null;
+
+        return $player && ! User::query()->where('player_id', $player->id)->exists() ? $player : null;
     }
 }

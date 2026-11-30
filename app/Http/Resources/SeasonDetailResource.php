@@ -1,0 +1,70 @@
+<?php
+
+namespace App\Http\Resources;
+
+use App\Models\LeagueGame;
+use App\Models\Player;
+use App\Models\Season;
+use App\Services\LeagueRatings;
+use Illuminate\Http\Request;
+
+/**
+ * Saison complète : classement Elo, matchs (avec les gains de chacun) et
+ * joueurs cités. Renvoyée par toutes les routes d'écriture de la ligue : le
+ * client remplace son état sans fusion, comme pour les tournois.
+ *
+ * @mixin Season
+ */
+class SeasonDetailResource extends SeasonResource
+{
+    public function toArray(Request $request): array
+    {
+        $ratings = app(LeagueRatings::class)->compute($this->resource);
+        $games = $this->games()->with('creator')
+            ->orderByDesc('played_on')->orderByDesc('created_at')->orderByDesc('id')
+            ->get();
+
+        $playerIds = $games->flatMap(fn (LeagueGame $g) => array_merge(...array_values($g->sides())))
+            ->merge(array_keys($ratings['players']))->unique()->values();
+        $names = Player::query()->whereIn('id', $playerIds)->pluck('name', 'id');
+
+        $ranking = collect($ratings['players'])
+            ->map(fn (array $line, int $id) => ['player' => ['id' => $id, 'name' => $names[$id] ?? '?']] + $line
+                + ['ranked' => $line['games'] >= LeagueRatings::MIN_GAMES])
+            ->sortBy([['elo', 'desc'], ['games', 'desc']])
+            ->values();
+
+        return parent::toArray($request) + [
+            'games_count' => $games->count(),
+            'ranking' => $ranking,
+            'players' => $playerIds->map(fn ($id) => ['id' => $id, 'name' => $names[$id] ?? '?'])->sortBy('name')->values(),
+            'games' => $games->map(fn (LeagueGame $g) => [
+                'id' => $g->id,
+                'played_on' => $g->played_on->toDateString(),
+                'a_keeper_id' => $g->a_keeper_id,
+                'a_attacker_id' => $g->a_attacker_id,
+                'b_keeper_id' => $g->b_keeper_id,
+                'b_attacker_id' => $g->b_attacker_id,
+                'score_a' => $g->score_a,
+                'score_b' => $g->score_b,
+                'status' => $g->status,
+                // Compte pour l'Elo (confirmé, ou validé faute de réponse en 48 h).
+                'counted' => $g->isCounted(),
+                'auto_confirm_at' => $g->autoConfirmAt()->toIso8601String(),
+                // Côté de celui qui a saisi : c'est l'autre côté qui confirme.
+                'created_side' => $g->creatorSide(),
+                'created_by_name' => $g->creator?->name,
+                // Gain de chaque joueur ({player_id: delta}), null s'il ne compte pas.
+                'deltas' => isset($ratings['deltas'][$g->id]) ? (object) $ratings['deltas'][$g->id] : null,
+            ]),
+            'rules' => [
+                'start' => LeagueRatings::START,
+                'k' => LeagueRatings::K,
+                'provisional_k' => LeagueRatings::PROVISIONAL_K,
+                'provisional_games' => LeagueRatings::PROVISIONAL_GAMES,
+                'min_games' => LeagueRatings::MIN_GAMES,
+                'auto_confirm_hours' => LeagueGame::AUTO_CONFIRM_HOURS,
+            ],
+        ];
+    }
+}

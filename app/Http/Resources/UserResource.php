@@ -13,6 +13,9 @@ class UserResource extends JsonResource
             'id' => $this->id,
             'name' => $this->name,
             'email' => $this->email,
+            'is_admin' => (bool) $this->is_admin,
+            // Joueur rattaché (null tant que le compte n'a pas choisi « Je suis… »).
+            'player' => $this->player ? ['id' => $this->player->id, 'name' => $this->player->name] : null,
         ];
     }
 }

@@ -126,6 +126,9 @@ class PlayerController extends Controller
         if ($player->isInATeam()) {
             throw ValidationException::withMessages(['player' => "{$player->name} fait partie d'une équipe : impossible de le supprimer."]);
         }
+        if ($player->hasLeagueGames()) {
+            throw ValidationException::withMessages(['player' => "{$player->name} a joué des matchs de ligue : impossible de le supprimer."]);
+        }
         $player->delete();
 
         return response()->noContent();

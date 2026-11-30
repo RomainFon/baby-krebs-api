@@ -15,9 +15,10 @@ class DatabaseSeeder extends Seeder
     {
         User::updateOrCreate(
             ['email' => 'admin@baby-krebs.test'],
-            ['name' => 'Admin', 'password' => 'password'],
+            ['name' => 'Admin', 'password' => 'password', 'is_admin' => true],
         );
 
         $this->call(DemoTournamentSeeder::class);
+        $this->call(DemoLeagueSeeder::class);
     }
 }

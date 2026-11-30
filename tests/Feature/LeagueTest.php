@@ -1,0 +1,241 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\LeagueGame;
+use App\Models\Player;
+use App\Models\Season;
+use App\Models\User;
+use App\Services\LeagueRatings;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Laravel\Socialite\Facades\Socialite;
+use Laravel\Socialite\Two\User as SocialiteUser;
+use Mockery;
+use Tests\TestCase;
+
+class LeagueTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private Season $season;
+
+    /** @var array<string, Player> */
+    private array $p = [];
+
+    /** @var array<string, User> */
+    private array $u = [];
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->travelTo(now()->setDate(2026, 12, 10)->setTime(12, 0));
+        $this->season = Season::create(['name' => 'Hiver', 'starts_on' => '2026-12-01', 'ends_on' => '2027-02-28']);
+        foreach (['romain', 'lea', 'hugo', 'zoe', 'max'] as $name) {
+            $this->p[$name] = Player::create(['name' => ucfirst($name)]);
+            $this->u[$name] = User::factory()->player($this->p[$name]->id)->create();
+        }
+    }
+
+    /** Romain (gardien) + Léa contre Hugo (gardien) + Zoé. */
+    private function payload(array $override = []): array
+    {
+        return $override + [
+            'played_on' => '2026-12-09',
+            'a_keeper_id' => $this->p['romain']->id,
+            'a_attacker_id' => $this->p['lea']->id,
+            'b_keeper_id' => $this->p['hugo']->id,
+            'b_attacker_id' => $this->p['zoe']->id,
+            'score_a' => 10,
+            'score_b' => 9,
+        ];
+    }
+
+    private function enter(string $who, array $override = []): LeagueGame
+    {
+        $this->actingAs($this->u[$who])
+            ->postJson("/api/seasons/{$this->season->id}/games", $this->payload($override))
+            ->assertSuccessful();
+
+        return LeagueGame::query()->latest('id')->first();
+    }
+
+    private function ranking(): array
+    {
+        return collect($this->getJson("/api/seasons/{$this->season->id}")->assertOk()->json('data.ranking'))
+            ->keyBy('player.name')->all();
+    }
+
+    public function test_elo_formula(): void
+    {
+        $this->assertEqualsWithDelta(0.5, LeagueRatings::expected(1000, 1000), 1e-9);
+        $this->assertEqualsWithDelta(1 / 11, LeagueRatings::expected(1000, 1400), 1e-9);
+        $this->assertSame(1.0, LeagueRatings::margin(1, 10));
+        $this->assertSame(2.0, LeagueRatings::margin(-10, 10));
+        $this->assertSame(LeagueRatings::PROVISIONAL_K, LeagueRatings::kFactor(0));
+        $this->assertSame(LeagueRatings::K, LeagueRatings::kFactor(LeagueRatings::PROVISIONAL_GAMES));
+    }
+
+    public function test_a_game_counts_once_an_opponent_confirms_it(): void
+    {
+        $game = $this->enter('romain');
+        $this->assertSame(LeagueGame::STATUS_PENDING, $game->status);
+        $this->assertSame([], $this->ranking(), 'En attente : ne compte pas encore');
+
+        // Ni son coéquipier ni un joueur extérieur ne peuvent confirmer.
+        $this->actingAs($this->u['lea'])->postJson("/api/league-games/{$game->id}/confirm")->assertForbidden();
+        $this->actingAs($this->u['max'])->postJson("/api/league-games/{$game->id}/confirm")->assertForbidden();
+
+        $this->actingAs($this->u['zoe'])->postJson("/api/league-games/{$game->id}/confirm")
+            ->assertOk()
+            ->assertJsonPath('data.games.0.counted', true)
+            ->assertJsonPath("data.games.0.deltas.{$this->p['romain']->id}", 20);
+
+        // 10-9 entre débutants à égalité : 40 × 1 × 0,5 = ±20.
+        $ranking = $this->ranking();
+        $this->assertSame(1020, $ranking['Romain']['elo']);
+        $this->assertSame(1020, $ranking['Lea']['elo']);
+        $this->assertSame(980, $ranking['Hugo']['elo']);
+        $this->assertSame(1, $ranking['Romain']['keeper']['games']);
+        $this->assertSame(1, $ranking['Lea']['attacker']['wins']);
+        $this->assertFalse($ranking['Romain']['ranked'], 'En placement avant 5 matchs');
+    }
+
+    public function test_a_fanny_is_worth_twice_a_close_win(): void
+    {
+        $game = $this->enter('romain', ['score_a' => 0, 'score_b' => 10]);
+        $this->actingAs($this->u['hugo'])->postJson("/api/league-games/{$game->id}/confirm")->assertOk();
+
+        $ranking = $this->ranking();
+        $this->assertSame(1040, $ranking['Hugo']['elo']);
+        $this->assertSame(960, $ranking['Romain']['elo']);
+    }
+
+    public function test_a_disputed_game_does_not_count(): void
+    {
+        $game = $this->enter('romain');
+        $this->actingAs($this->u['hugo'])->postJson("/api/league-games/{$game->id}/dispute")
+            ->assertOk()
+            ->assertJsonPath('data.games.0.status', LeagueGame::STATUS_DISPUTED);
+        $this->assertSame([], $this->ranking());
+
+        // Déjà traité : plus de réponse possible.
+        $this->actingAs($this->u['zoe'])->postJson("/api/league-games/{$game->id}/confirm")->assertUnprocessable();
+
+        // L'admin tranche.
+        $admin = User::factory()->create();
+        $this->actingAs($admin)->patchJson("/api/league-games/{$game->id}", $this->payload(['status' => 'confirmed']))->assertOk();
+        $this->assertSame(1020, $this->ranking()['Romain']['elo']);
+    }
+
+    public function test_a_pending_game_counts_after_48_hours(): void
+    {
+        $game = $this->enter('romain');
+        $this->travel(47)->hours();
+        $this->assertSame([], $this->ranking());
+
+        $this->travel(2)->hours();
+        $this->assertSame(1020, $this->ranking()['Romain']['elo']);
+        // Trop tard pour contester.
+        $this->actingAs($this->u['hugo'])->postJson("/api/league-games/{$game->id}/dispute")->assertUnprocessable();
+    }
+
+    public function test_entry_rules(): void
+    {
+        $url = "/api/seasons/{$this->season->id}/games";
+
+        // Il faut avoir joué le match.
+        $this->actingAs($this->u['max'])->postJson($url, $this->payload())->assertUnprocessable();
+        // 4 joueurs différents, score valide, date dans la saison et pas future.
+        $this->actingAs($this->u['romain'])->postJson($url, $this->payload(['b_keeper_id' => $this->p['lea']->id]))->assertUnprocessable();
+        $this->actingAs($this->u['romain'])->postJson($url, $this->payload(['score_a' => 11]))->assertUnprocessable();
+        $this->actingAs($this->u['romain'])->postJson($url, $this->payload(['score_a' => 8]))->assertUnprocessable();
+        $this->actingAs($this->u['romain'])->postJson($url, $this->payload(['played_on' => '2026-12-11']))->assertUnprocessable();
+        $this->actingAs($this->u['romain'])->postJson($url, $this->payload(['played_on' => '2026-11-30']))->assertUnprocessable();
+        // Visiteur.
+        auth()->forgetGuards();
+        $this->postJson($url, $this->payload())->assertUnauthorized();
+    }
+
+    public function test_the_creator_can_delete_a_pending_game_but_not_others(): void
+    {
+        $game = $this->enter('romain');
+        $this->actingAs($this->u['hugo'])->deleteJson("/api/league-games/{$game->id}")->assertForbidden();
+        $this->actingAs($this->u['romain'])->deleteJson("/api/league-games/{$game->id}")->assertOk();
+        $this->assertModelMissing($game);
+    }
+
+    public function test_a_game_entered_by_an_admin_is_confirmed(): void
+    {
+        $admin = User::factory()->create();
+        $this->actingAs($admin)->postJson("/api/seasons/{$this->season->id}/games", $this->payload())->assertSuccessful();
+        $this->assertSame(1020, $this->ranking()['Romain']['elo']);
+    }
+
+    public function test_players_cannot_log_in_with_a_password(): void
+    {
+        // Requête « SPA » (Referer connu) : Sanctum démarre la session.
+        $this->withHeader('Referer', config('app.frontend_url'));
+        $player = User::factory()->create(['is_admin' => false, 'password' => 'password']);
+        $this->postJson('/api/login', ['email' => $player->email, 'password' => 'password'])->assertUnprocessable();
+        $this->assertGuest();
+
+        $admin = User::factory()->create(['password' => 'password']);
+        $this->postJson('/api/login', ['email' => $admin->email, 'password' => 'password'])->assertNoContent();
+    }
+
+    public function test_players_cannot_use_admin_routes(): void
+    {
+        $this->actingAs($this->u['romain'])->postJson('/api/tournaments', ['name' => 'X'])->assertForbidden();
+        $this->actingAs($this->u['romain'])->postJson('/api/seasons', ['name' => 'X', 'starts_on' => '2027-03-01', 'ends_on' => '2027-03-31'])->assertForbidden();
+        $this->actingAs($this->u['romain'])->getJson('/api/users')->assertForbidden();
+    }
+
+    public function test_seasons_cannot_overlap(): void
+    {
+        $admin = User::factory()->create();
+        $this->actingAs($admin)->postJson('/api/seasons', ['name' => 'Printemps', 'starts_on' => '2027-02-15', 'ends_on' => '2027-05-31'])
+            ->assertUnprocessable()->assertJsonValidationErrors('starts_on');
+        $this->actingAs($admin)->postJson('/api/seasons', ['name' => 'Printemps', 'starts_on' => '2027-03-01', 'ends_on' => '2027-05-31'])
+            ->assertSuccessful()->assertJsonPath('data.status', Season::STATUS_UPCOMING);
+    }
+
+    public function test_a_new_account_claims_a_free_player_once(): void
+    {
+        $user = User::factory()->player()->create();
+        $this->actingAs($user)->postJson('/api/user/player', ['player_id' => $this->p['romain']->id])
+            ->assertUnprocessable()->assertJsonValidationErrors('player_id');
+
+        $free = Player::create(['name' => 'Nina']);
+        $this->actingAs($user)->getJson('/api/user/available-players')
+            ->assertOk()->assertJsonPath('data', [['id' => $free->id, 'name' => 'Nina']]);
+        $this->actingAs($user)->postJson('/api/user/player', ['player_id' => $free->id])
+            ->assertOk()->assertJsonPath('data.player.name', 'Nina');
+        $this->actingAs($user)->postJson('/api/user/player', ['name' => 'Autre'])->assertUnprocessable();
+    }
+
+    private function fakeMicrosoftUser(string $id, string $email, string $name): void
+    {
+        $user = (new SocialiteUser)->setRaw(['mail' => $email, 'userPrincipalName' => $email])
+            ->map(['id' => $id, 'email' => $email, 'name' => $name]);
+        $provider = Mockery::mock();
+        $provider->shouldReceive('user')->andReturn($user);
+        Socialite::shouldReceive('driver')->with('microsoft')->andReturn($provider);
+    }
+
+    public function test_sso_creates_player_accounts_only_with_the_company_tenant(): void
+    {
+        $free = Player::create(['name' => 'Nina Martin']);
+        $this->fakeMicrosoftUser('ms-nina', 'nina@entreprise.fr', 'Nina Martin');
+
+        config(['services.microsoft.tenant' => 'common']);
+        $this->get('/api/auth/microsoft/callback')->assertRedirect(config('app.frontend_url').'/login?error=unauthorized');
+        $this->assertGuest();
+
+        config(['services.microsoft.tenant' => '0a1b2c3d-0000-4000-8000-000000000000']);
+        $this->get('/api/auth/microsoft/callback')->assertRedirect(config('app.frontend_url').'/ligue');
+        $user = User::query()->where('email', 'nina@entreprise.fr')->firstOrFail();
+        $this->assertAuthenticatedAs($user);
+        $this->assertFalse($user->is_admin);
+        $this->assertSame($free->id, $user->player_id, 'Rattaché au joueur du même nom');
+    }
+}

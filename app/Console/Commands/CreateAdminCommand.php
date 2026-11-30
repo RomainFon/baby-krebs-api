@@ -38,7 +38,7 @@ class CreateAdminCommand extends Command
 
         User::updateOrCreate(
             ['email' => $email],
-            ['name' => $name, 'password' => Hash::make($password)],
+            ['name' => $name, 'password' => Hash::make($password), 'is_admin' => true],
         );
 
         $this->info("Compte admin prêt : {$email}");

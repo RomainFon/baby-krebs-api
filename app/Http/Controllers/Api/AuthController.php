@@ -19,6 +19,9 @@ class AuthController extends Controller
             'password' => ['required', 'string'],
         ]);
 
+        // Mot de passe : admins seulement (les joueurs passent par Microsoft
+        // et n'en ont pas).
+        $credentials['is_admin'] = true;
         if (! Auth::attempt($credentials, remember: true)) {
             throw ValidationException::withMessages([
                 'email' => __('auth.failed'),
