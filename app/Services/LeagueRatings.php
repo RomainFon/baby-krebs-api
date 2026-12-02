@@ -16,6 +16,8 @@ use App\Models\Season;
  *   les PROVISIONAL_GAMES premiers matchs pour trouver vite son niveau.
  * - Écart de score : ×1 pour une victoire d'un but, ×2 pour une fanny.
  * - Classement à partir de MIN_GAMES matchs (« en placement » avant).
+ * - Buteurs (facultatifs) : buts perso, par poste, et matchs où ils sont
+ *   saisis (pour une moyenne honnête) ; sans effet sur l'Elo.
  * - Même calcul par poste : Elo attaquant / défenseur, la force d'un côté
  *   étant alors (Elo attaquant de l'attaquant + Elo défenseur du gardien) / 2.
  */
@@ -86,8 +88,10 @@ class LeagueRatings
         $margin = self::margin($game->score_a - $game->score_b, $target);
         $resultA = $game->score_a > $game->score_b ? 1.0 : 0.0;
         $sides = [
-            'a' => ['keeper' => $game->a_keeper_id, 'attacker' => $game->a_attacker_id, 'for' => $game->score_a, 'against' => $game->score_b, 'result' => $resultA],
-            'b' => ['keeper' => $game->b_keeper_id, 'attacker' => $game->b_attacker_id, 'for' => $game->score_b, 'against' => $game->score_a, 'result' => 1 - $resultA],
+            'a' => ['keeper' => $game->a_keeper_id, 'attacker' => $game->a_attacker_id, 'for' => $game->score_a, 'against' => $game->score_b, 'result' => $resultA,
+                'goals' => ['keeper' => $game->a_keeper_goals, 'attacker' => $game->a_attacker_goals]],
+            'b' => ['keeper' => $game->b_keeper_id, 'attacker' => $game->b_attacker_id, 'for' => $game->score_b, 'against' => $game->score_a, 'result' => 1 - $resultA,
+                'goals' => ['keeper' => $game->b_keeper_goals, 'attacker' => $game->b_attacker_goals]],
         ];
         foreach ($sides as $side) {
             $this->ensure($side['keeper']);
@@ -119,6 +123,11 @@ class LeagueRatings
                 $line['goals_for'] += $side['for'];
                 $line['goals_against'] += $side['against'];
                 $line['last_delta'] = (int) round($delta);
+                if (($goals = $side['goals'][$post]) !== null) {
+                    $line['goals'] += $goals;
+                    $line['games_with_goals']++;
+                    $line["goals_as_{$post}"] += $goals;
+                }
                 $this->deltas[$game->id][$side[$post]] = (int) round($delta);
 
                 $postLine = &$line[$post];
@@ -142,6 +151,11 @@ class LeagueRatings
             'goals_for' => 0,
             'goals_against' => 0,
             'last_delta' => null,
+            // Buts perso (matchs avec buteurs saisis seulement).
+            'goals' => 0,
+            'games_with_goals' => 0,
+            'goals_as_keeper' => 0,
+            'goals_as_attacker' => 0,
             'attacker' => $post,
             'keeper' => $post,
         ];

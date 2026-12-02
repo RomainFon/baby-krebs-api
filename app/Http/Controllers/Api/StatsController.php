@@ -3,23 +3,25 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\LeagueGame;
 use App\Models\Player;
 use App\Services\PlayerStats;
 use Illuminate\Http\JsonResponse;
 
 /**
- * Chiffres "pour rire" de la page d'accueil, tous tournois confondus.
+ * Chiffres "pour rire" de la page d'accueil, tous matchs confondus
+ * (tournois + matchs de ligue comptés, toutes saisons).
  */
 class StatsController extends Controller
 {
-    // En dessous, un 1/1 ferait de n'importe qui le "meilleur joueur".
-    private const MIN_GAMES_FOR_RANKING = 3;
+    // En dessous, un petit échantillon ferait de n'importe qui le "meilleur
+    // joueur" (relevé à 10 le 2026-12-03 avec les matchs de ligue).
+    private const MIN_GAMES_FOR_RANKING = 10;
 
     public function index(PlayerStats $stats): JsonResponse
     {
-        $games = $stats->games();
         $names = Player::query()->pluck('name', 'id');
-        $all = collect($stats->all())->map(fn ($s, $id) => ['id' => $id, 'name' => $names[$id] ?? '?', ...$s]);
+        $all = collect($stats->withLeague($stats->all()))->map(fn ($s, $id) => ['id' => $id, 'name' => $names[$id] ?? '?', ...$s]);
 
         $ranked = $all->where('played', '>=', self::MIN_GAMES_FOR_RANKING);
         if ($ranked->isEmpty()) {
@@ -37,7 +39,7 @@ class StatsController extends Controller
         $perKeeperGame = fn ($r) => $r['goals_conceded_as_keeper'] / $r['games_as_keeper'];
 
         return response()->json(['data' => [
-            'games_played' => $games->count(),
+            'games_played' => $stats->games()->count() + LeagueGame::query()->counted()->count(),
             'best_player' => $player($ranked->sortByDesc($byRate)->first()),
             'worst_player' => $player($ranked->sortBy($byRate)->first()),
             // Vrai meilleur buteur dès que des buteurs ont été saisis, sinon le
@@ -54,6 +56,8 @@ class StatsController extends Controller
             ),
             'best_keeper' => $player($keepers->sortBy($perKeeperGame)->first()),
             'most_titles' => $player($all->where('titles', '>', 0)->sortByDesc('titles')->first()),
+            // Le plus assidu, tournois + ligue (à égalité : le plus de victoires).
+            'most_games' => $player($all->where('played', '>', 0)->sortByDesc(fn ($r) => [$r['played'], $r['wins']])->first()),
             'fanny_victim' => $player($all->where('fannys_taken', '>', 0)->sortByDesc('fannys_taken')->first()),
             'min_games_for_ranking' => self::MIN_GAMES_FOR_RANKING,
         ]]);

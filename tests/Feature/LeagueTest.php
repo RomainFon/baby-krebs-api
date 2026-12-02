@@ -156,6 +156,32 @@ class LeagueTest extends TestCase
         $this->postJson($url, $this->payload())->assertUnauthorized();
     }
 
+    public function test_scorers_are_optional_per_side_and_must_match_the_score(): void
+    {
+        $url = "/api/seasons/{$this->season->id}/games";
+        $as = fn () => $this->actingAs($this->u['romain']);
+
+        // Un seul des deux joueurs, ou un total faux : refusé.
+        $as()->postJson($url, $this->payload(['a_keeper_goals' => 3]))
+            ->assertUnprocessable()->assertJsonValidationErrors('a_keeper_goals');
+        $as()->postJson($url, $this->payload(['a_keeper_goals' => 3, 'a_attacker_goals' => 6]))
+            ->assertUnprocessable()->assertJsonValidationErrors('a_keeper_goals');
+
+        // Côté A saisi (3 + 7 = 10), côté B non saisi : accepté.
+        $game = $this->enter('romain', ['a_keeper_goals' => 3, 'a_attacker_goals' => 7]);
+        $this->actingAs($this->u['hugo'])->postJson("/api/league-games/{$game->id}/confirm")
+            ->assertOk()
+            ->assertJsonPath('data.games.0.a_attacker_goals', 7)
+            ->assertJsonPath('data.games.0.b_keeper_goals', null);
+
+        $ranking = $this->ranking();
+        $this->assertSame(3, $ranking['Romain']['goals']);
+        $this->assertSame(3, $ranking['Romain']['goals_as_keeper']);
+        $this->assertSame(7, $ranking['Lea']['goals_as_attacker']);
+        $this->assertSame(1, $ranking['Lea']['games_with_goals']);
+        $this->assertSame(0, $ranking['Hugo']['games_with_goals'], 'Côté B sans buteurs');
+    }
+
     public function test_the_creator_can_delete_a_pending_game_but_not_others(): void
     {
         $game = $this->enter('romain');
@@ -237,5 +263,49 @@ class LeagueTest extends TestCase
         $this->assertAuthenticatedAs($user);
         $this->assertFalse($user->is_admin);
         $this->assertSame($free->id, $user->player_id, 'Rattaché au joueur du même nom');
+    }
+
+    public function test_home_stats_include_counted_league_games(): void
+    {
+        // Admin : confirmé d'office. Le match en attente, lui, ne compte pas.
+        $admin = User::factory()->create(['is_admin' => true]);
+        $this->actingAs($admin)->postJson("/api/seasons/{$this->season->id}/games", $this->payload([
+            'score_a' => 10, 'score_b' => 0,
+            'a_keeper_goals' => 2, 'a_attacker_goals' => 8,
+        ]))->assertSuccessful();
+        $this->enter('romain');
+
+        $stats = $this->getJson('/api/stats')->assertOk()->json('data');
+        $this->assertSame(1, $stats['games_played']);
+        $this->assertSame(1, $stats['most_games']['stats']['played']);
+        $this->assertContains($stats['fanny_victim']['name'], ['Hugo', 'Zoe']);
+        $this->assertSame('Lea', $stats['top_scorer']['name']);
+        $this->assertSame(8, $stats['top_scorer']['stats']['goals_scored']);
+        $this->assertSame(1, $stats['best_keeper']['stats']['games_as_keeper']);
+    }
+
+    public function test_player_page_merges_league_games_and_seasons(): void
+    {
+        $admin = User::factory()->create(['is_admin' => true]);
+        foreach (range(1, LeagueRatings::MIN_GAMES) as $_) {
+            $this->actingAs($admin)->postJson("/api/seasons/{$this->season->id}/games", $this->payload([
+                'a_keeper_goals' => 1, 'a_attacker_goals' => 9,
+            ]))->assertSuccessful();
+        }
+
+        $data = $this->getJson("/api/players/{$this->p['lea']->id}")->assertOk()->json('data');
+        $this->assertSame(LeagueRatings::MIN_GAMES, $data['stats']['played']);
+        $this->assertSame(LeagueRatings::MIN_GAMES, $data['stats']['games_as_attacker']);
+        $this->assertSame(9 * LeagueRatings::MIN_GAMES, $data['stats']['goals_scored']);
+        $this->assertCount(LeagueRatings::MIN_GAMES, $data['games']);
+        $this->assertSame('league', $data['games'][0]['kind']);
+        $this->assertSame('Hugo & Zoe', $data['games'][0]['opponent_name']);
+        $this->assertSame('Romain', $data['partners'][0]['name']);
+        $this->assertSame(LeagueRatings::MIN_GAMES, $data['partners'][0]['wins']);
+        $this->assertSame('Hiver', $data['league_seasons'][0]['name']);
+        $this->assertContains($data['league_seasons'][0]['rank'], [1, 2]);
+
+        $list = collect($this->getJson('/api/players')->json('data'))->keyBy('name');
+        $this->assertSame(LeagueRatings::MIN_GAMES, $list['Lea']['stats']['wins']);
     }
 }

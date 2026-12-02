@@ -19,7 +19,7 @@ use Illuminate\Support\Carbon;
  */
 #[Fillable([
     'season_id', 'played_on', 'a_keeper_id', 'a_attacker_id', 'b_keeper_id', 'b_attacker_id',
-    'score_a', 'score_b', 'status', 'created_by', 'confirmed_by', 'confirmed_at',
+    'score_a', 'score_b', 'a_keeper_goals', 'a_attacker_goals', 'b_keeper_goals', 'b_attacker_goals', 'status', 'created_by', 'confirmed_by', 'confirmed_at',
 ])]
 class LeagueGame extends Model
 {
@@ -39,6 +39,10 @@ class LeagueGame extends Model
             'played_on' => 'date',
             'score_a' => 'integer',
             'score_b' => 'integer',
+            'a_keeper_goals' => 'integer',
+            'a_attacker_goals' => 'integer',
+            'b_keeper_goals' => 'integer',
+            'b_attacker_goals' => 'integer',
             'confirmed_at' => 'datetime',
         ];
     }

@@ -47,6 +47,11 @@ class SeasonDetailResource extends SeasonResource
                 'b_attacker_id' => $g->b_attacker_id,
                 'score_a' => $g->score_a,
                 'score_b' => $g->score_b,
+                // Buts de chaque joueur (null : buteurs non saisis pour ce côté).
+                'a_keeper_goals' => $g->a_keeper_goals,
+                'a_attacker_goals' => $g->a_attacker_goals,
+                'b_keeper_goals' => $g->b_keeper_goals,
+                'b_attacker_goals' => $g->b_attacker_goals,
                 'status' => $g->status,
                 // Compte pour l'Elo (confirmé, ou validé faute de réponse en 48 h).
                 'counted' => $g->isCounted(),
