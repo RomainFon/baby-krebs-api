@@ -28,8 +28,6 @@ Route::get('/seasons/{season}', [SeasonController::class, 'show']);
 Route::middleware('auth:sanctum')->group(function () {
     Route::post('/logout', [AuthController::class, 'logout']);
     Route::get('/user', [AuthController::class, 'me']);
-    Route::get('/user/available-players', [UserController::class, 'availablePlayers']);
-    Route::post('/user/player', [UserController::class, 'claimPlayer']);
 
     Route::post('/seasons/{season}/games', [LeagueGameController::class, 'store']);
     Route::post('/league-games/{leagueGame}/confirm', [LeagueGameController::class, 'confirm']);
@@ -58,6 +56,8 @@ Route::middleware(['auth:sanctum', 'admin'])->group(function () {
     Route::delete('/players/{player}', [PlayerController::class, 'destroy']);
 
     Route::get('/users', [UserController::class, 'index']);
+    Route::post('/users', [UserController::class, 'store']);
+    Route::delete('/users/{user}', [UserController::class, 'destroy']);
     Route::patch('/users/{user}', [UserController::class, 'update']);
 
     Route::post('/seasons', [SeasonController::class, 'store']);

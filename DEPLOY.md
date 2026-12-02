@@ -122,17 +122,16 @@ joueurs et le premier tournoi depuis l'admin.
 
 ## Connexion Microsoft (SSO)
 
-Depuis les ligues, toute l'entreprise se connecte avec Microsoft. Un compte
-Microsoft inconnu devient un **compte joueur** : il peut saisir et confirmer
-ses matchs de ligue, rien de plus. Les admins (créés avec
-`baby:create-admin`, ou promus dans Admin › Comptes) gardent la main sur le
+Les joueurs se connectent avec Microsoft, **uniquement si un admin leur a
+créé un compte** (Admin › Joueurs (bouton « Donner l’accès ») : email + joueur rattaché). Un compte
+Microsoft inconnu est refusé, quel que soit le tenant. Un compte joueur peut
+saisir et confirmer ses matchs de ligue, rien de plus. Les admins (créés
+avec `baby:create-admin`, ou dans Admin › Joueurs (bouton « Donner l’accès »)) gardent la main sur le
 reste. La connexion par mot de passe est réservée aux admins, en secours.
 
-**Important** : les comptes joueurs ne sont créés que si
-`MICROSOFT_TENANT_ID` contient l'**ID de l'annuaire** de l'entreprise. Avec
-`common` (ou `organizations` / `consumers`), n'importe quel compte Microsoft
-pourrait s'authentifier : l'API retombe alors sur la liste blanche (seuls
-les comptes déjà existants entrent).
+`MICROSOFT_TENANT_ID` : de préférence l'**ID de l'annuaire** de
+l'entreprise (seuls ses comptes peuvent même s'authentifier). Ce n'est plus
+obligatoire : la liste blanche des comptes s'applique dans tous les cas.
 
 ### 1. Inscrire l'application dans Azure
 
@@ -142,7 +141,8 @@ Sur https://portal.azure.com, ouvrir **Microsoft Entra ID**, puis
 - **Nom** : `Baby FooTenor`.
 - **Types de comptes pris en charge** :
   *Comptes dans cet annuaire organisationnel uniquement*, et mettre l'**ID
-  de l'annuaire (locataire)** dans `MICROSOFT_TENANT_ID` (voir plus haut).
+  de l'annuaire (locataire)** dans `MICROSOFT_TENANT_ID` (recommandé, voir
+  plus haut).
 - **URI de redirection** : plateforme **Web**, valeur
   `https://baby-footenor.tenorsolutions.com/api/auth/microsoft/callback`.
 
@@ -174,8 +174,9 @@ Puis redéployer (code à jour via RoPloy, puis `./deploy.sh`) : la migration
 « Se connecter avec Microsoft » depuis https://baby-footenor.tenorsolutions.com/login :
 
 - avec un compte admin, on arrive sur l'admin ;
-- avec un autre compte de l'entreprise, un compte joueur est créé et on
-  arrive sur la ligue (« Je suis… » si aucun joueur ne porte son nom) ;
+- avec un compte joueur créé dans Admin › Joueurs (bouton « Donner l’accès »), on arrive sur la ligue ;
+- avec un compte de l'entreprise sans compte créé, le site refuse (« Ce
+  compte n'est pas autorisé ») ;
 - avec un compte hors entreprise, Microsoft refuse la connexion.
 
 Le rattachement se fait sur l'email, comparé sans tenir compte des

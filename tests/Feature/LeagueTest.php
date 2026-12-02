@@ -225,18 +225,39 @@ class LeagueTest extends TestCase
             ->assertSuccessful()->assertJsonPath('data.status', Season::STATUS_UPCOMING);
     }
 
-    public function test_a_new_account_claims_a_free_player_once(): void
+    public function test_admin_creates_and_deletes_accounts(): void
     {
-        $user = User::factory()->player()->create();
-        $this->actingAs($user)->postJson('/api/user/player', ['player_id' => $this->p['romain']->id])
+        $admin = User::factory()->create(['is_admin' => true]);
+        $free = Player::create(['name' => 'Nina']);
+
+        // Un compte joueur doit avoir son joueur, libre.
+        $this->actingAs($admin)->postJson('/api/users', ['email' => 'nina@entreprise.fr'])
+            ->assertUnprocessable()->assertJsonValidationErrors('player_id');
+        $this->actingAs($admin)->postJson('/api/users', ['email' => 'x@entreprise.fr', 'player_id' => $this->p['romain']->id])
             ->assertUnprocessable()->assertJsonValidationErrors('player_id');
 
-        $free = Player::create(['name' => 'Nina']);
-        $this->actingAs($user)->getJson('/api/user/available-players')
-            ->assertOk()->assertJsonPath('data', [['id' => $free->id, 'name' => 'Nina']]);
-        $this->actingAs($user)->postJson('/api/user/player', ['player_id' => $free->id])
-            ->assertOk()->assertJsonPath('data.player.name', 'Nina');
-        $this->actingAs($user)->postJson('/api/user/player', ['name' => 'Autre'])->assertUnprocessable();
+        $this->actingAs($admin)->postJson('/api/users', ['email' => ' Nina@Entreprise.fr ', 'player_id' => $free->id])
+            ->assertSuccessful()->assertJsonPath('data.email', 'nina@entreprise.fr')
+            ->assertJsonPath('data.player.name', 'Nina')->assertJsonPath('data.is_admin', false);
+        $this->actingAs($admin)->postJson('/api/users', ['email' => 'nina@entreprise.fr', 'player_name' => 'Autre'])
+            ->assertUnprocessable()->assertJsonValidationErrors('email');
+
+        // Nouveau joueur créé avec le compte ; nom déjà pris refusé.
+        $this->actingAs($admin)->postJson('/api/users', ['email' => 'zz@entreprise.fr', 'player_name' => 'nina'])
+            ->assertUnprocessable()->assertJsonValidationErrors('player_name');
+        $this->actingAs($admin)->postJson('/api/users', ['email' => 'paul@entreprise.fr', 'player_name' => 'Paul'])
+            ->assertSuccessful()->assertJsonPath('data.player.name', 'Paul');
+
+        // Admin sans joueur possible.
+        $this->actingAs($admin)->postJson('/api/users', ['email' => 'boss@entreprise.fr', 'is_admin' => true])
+            ->assertSuccessful()->assertJsonPath('data.player', null);
+
+        // Les joueurs ne gèrent pas les comptes ; suppression : l'accès, pas le joueur.
+        $this->actingAs($this->u['lea'])->postJson('/api/users', ['email' => 'a@b.fr', 'player_name' => 'A'])->assertForbidden();
+        $nina = User::query()->where('email', 'nina@entreprise.fr')->firstOrFail();
+        $this->actingAs($admin)->deleteJson("/api/users/{$nina->id}")->assertNoContent();
+        $this->assertModelExists($free);
+        $this->actingAs($admin)->deleteJson("/api/users/{$admin->id}")->assertUnprocessable();
     }
 
     private function fakeMicrosoftUser(string $id, string $email, string $name): void
@@ -248,21 +269,21 @@ class LeagueTest extends TestCase
         Socialite::shouldReceive('driver')->with('microsoft')->andReturn($provider);
     }
 
-    public function test_sso_creates_player_accounts_only_with_the_company_tenant(): void
+    public function test_sso_only_lets_in_accounts_created_by_an_admin(): void
     {
-        $free = Player::create(['name' => 'Nina Martin']);
+        config(['services.microsoft.tenant' => '0a1b2c3d-0000-4000-8000-000000000000']);
         $this->fakeMicrosoftUser('ms-nina', 'nina@entreprise.fr', 'Nina Martin');
 
-        config(['services.microsoft.tenant' => 'common']);
+        // Inconnu : refusé, même avec le tenant de l'entreprise, et aucun compte créé.
         $this->get('/api/auth/microsoft/callback')->assertRedirect(config('app.frontend_url').'/login?error=unauthorized');
         $this->assertGuest();
+        $this->assertDatabaseMissing('users', ['email' => 'nina@entreprise.fr']);
 
-        config(['services.microsoft.tenant' => '0a1b2c3d-0000-4000-8000-000000000000']);
+        $player = Player::create(['name' => 'Nina']);
+        $user = User::factory()->player($player->id)->create(['email' => 'nina@entreprise.fr']);
         $this->get('/api/auth/microsoft/callback')->assertRedirect(config('app.frontend_url').'/ligue');
-        $user = User::query()->where('email', 'nina@entreprise.fr')->firstOrFail();
         $this->assertAuthenticatedAs($user);
-        $this->assertFalse($user->is_admin);
-        $this->assertSame($free->id, $user->player_id, 'Rattaché au joueur du même nom');
+        $this->assertSame('ms-nina', $user->fresh()->microsoft_id);
     }
 
     public function test_home_stats_include_counted_league_games(): void
