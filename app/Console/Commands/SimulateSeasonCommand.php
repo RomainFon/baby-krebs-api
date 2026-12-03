@@ -31,9 +31,12 @@ use Illuminate\Support\Facades\DB;
  * Usage : php artisan baby:simulate-season chemin/vers/saison.json
  *     ou : php artisan baby:simulate-season - < saison.json (depuis Docker)
  *
- * La saison se termine dans une semaine (donc « en cours »), avec des matchs
- * chaque jour ouvré jusqu'à aujourd'hui. Les derniers matchs restent en
- * attente de confirmation et l'un d'eux est contesté, pour la démo.
+ * Par défaut, la saison se termine dans une semaine (donc « en cours »), avec
+ * des matchs chaque jour ouvré jusqu'à aujourd'hui. Les derniers matchs
+ * restent en attente de confirmation et l'un d'eux est contesté, pour la démo.
+ * Avec --end=AAAA-MM-JJ dans le passé, la saison est terminée : tous ses
+ * matchs sont validés (pour voir un « Bilan final »). --name remplace le nom
+ * du fichier (pour simuler plusieurs saisons avec les mêmes joueurs).
  */
 class SimulateSeasonCommand extends Command
 {
@@ -41,6 +44,8 @@ class SimulateSeasonCommand extends Command
         {file : Fichier JSON des joueurs (« - » pour lire l\'entrée standard)}
         {--seed=2026 : Graine du hasard (même graine = même saison)}
         {--replace : Supprime les saisons qui chevauchent celle simulée}
+        {--end= : Dernier jour de la saison (AAAA-MM-JJ ; défaut : dans 7 jours)}
+        {--name= : Nom de la saison (défaut : celui du fichier)}
         {--force : Autorise la commande en production}';
 
     protected $description = 'Simule une saison de ligue réaliste à partir d\'une liste de joueurs (démo)';
@@ -91,9 +96,13 @@ class SimulateSeasonCommand extends Command
 
         // ---- Saison : 3 mois (par défaut), qui se termine dans une semaine.
         $months = (int) ($config['months'] ?? 3);
-        $ends = today()->addDays(7);
+        $ends = $this->option('end') ? Carbon::parse($this->option('end'))->startOfDay() : today()->addDays(7);
         $starts = $ends->copy()->subMonthsNoOverflow($months)->addDay();
-        $name = $config['season'] ?? 'Saison simulée';
+        $name = $this->option('name') ?: ($config['season'] ?? 'Saison simulée');
+        // Matchs jusqu'à aujourd'hui, ou jusqu'à la fin d'une saison passée
+        // (alors tout est validé : pas de match en attente).
+        $lastDay = $ends->lt(today()) ? $ends->copy() : today();
+        $finished = $ends->lt(today());
 
         $overlapping = Season::query()
             ->whereDate('starts_on', '<=', $ends)->whereDate('ends_on', '>=', $starts)
@@ -107,7 +116,7 @@ class SimulateSeasonCommand extends Command
         [$minPerDay, $maxPerDay] = $config['games_per_day'] ?? [3, 5];
         $count = 0;
 
-        DB::transaction(function () use ($overlapping, $name, $starts, $ends, $roster, $duos, $minPerDay, $maxPerDay, &$count) {
+        DB::transaction(function () use ($overlapping, $name, $starts, $ends, $lastDay, $finished, $roster, $duos, $minPerDay, $maxPerDay, &$count) {
             $overlapping->each->delete();
             $season = Season::updateOrCreate(['name' => $name], [
                 'starts_on' => $starts->toDateString(),
@@ -117,14 +126,14 @@ class SimulateSeasonCommand extends Command
             $season->games()->delete();
 
             $days = [];
-            for ($day = $starts->copy(); $day->lte(today()); $day->addDay()) {
+            for ($day = $starts->copy(); $day->lte($lastDay); $day->addDay()) {
                 if (! $day->isWeekend()) {
                     $days[] = $day->copy();
                 }
             }
 
             foreach ($days as $index => $day) {
-                $isLastDay = $index === count($days) - 1;
+                $isLastDay = ! $finished && $index === count($days) - 1;
                 $perDay = mt_rand((int) $minPerDay, (int) $maxPerDay);
                 for ($g = 0; $g < $perDay; $g++) {
                     // Non protégé : on fixe nous-mêmes created_at (date de saisie simulée).
@@ -135,8 +144,10 @@ class SimulateSeasonCommand extends Command
             }
         });
 
-        $this->info("Saison « {$name} » simulée : {$count} matchs du {$starts->format('d/m/Y')} au ".today()->format('d/m/Y').'.');
-        $this->line('Les matchs du dernier jour sont en attente de confirmation (un contesté).');
+        $this->info("Saison « {$name} » simulée : {$count} matchs du {$starts->format('d/m/Y')} au {$lastDay->format('d/m/Y')}.");
+        $this->line($finished
+            ? 'Saison terminée : tous les matchs sont validés.'
+            : 'Les matchs du dernier jour sont en attente de confirmation (un contesté).');
 
         return self::SUCCESS;
     }

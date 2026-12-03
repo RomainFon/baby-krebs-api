@@ -65,4 +65,22 @@ class SimulateSeasonTest extends TestCase
         unlink($file);
         $this->assertNull(Season::query()->where('name', 'Autre')->first());
     }
+
+    public function test_it_simulates_a_finished_season(): void
+    {
+        $file = tempnam(sys_get_temp_dir(), 'saison');
+        file_put_contents($file, json_encode(['months' => 1, 'players' => array_map(fn ($n) => ['name' => $n], ['A', 'B', 'C', 'D'])]));
+        $end = today()->subMonths(2)->toDateString();
+
+        $this->artisan('baby:simulate-season', ['file' => $file, '--end' => $end, '--name' => "Saison d'été"])->assertSuccessful();
+        unlink($file);
+
+        $season = Season::query()->where('name', "Saison d'été")->firstOrFail();
+        $this->assertSame(Season::STATUS_FINISHED, $season->status());
+        $this->assertSame($end, $season->ends_on->toDateString());
+        $this->assertGreaterThan(0, $season->games()->count());
+        // Tout est validé, et aucun match après la fin.
+        $this->assertSame(0, $season->games()->where('status', '!=', LeagueGame::STATUS_CONFIRMED)->count());
+        $this->assertSame(0, $season->games()->whereDate('played_on', '>', $end)->count());
+    }
 }
