@@ -39,13 +39,17 @@ class LeagueRatings
     /** @var array<int, array<int, int>> gain de chaque joueur, par match */
     private array $deltas = [];
 
+    /** @var array<int, list<array{game_id:int, played_on:string, elo:int}>> Elo général après chaque match, par joueur (courbe de la fiche joueur) */
+    private array $history = [];
+
     /**
-     * @return array{players: array<int, array<string, mixed>>, deltas: array<int, array<int, int>>}
+     * @return array{players: array<int, array<string, mixed>>, deltas: array<int, array<int, int>>, history: array<int, list<array{game_id:int, played_on:string, elo:int}>>}
      */
     public function compute(Season $season): array
     {
         $this->players = [];
         $this->deltas = [];
+        $this->history = [];
 
         $games = $season->games()->counted()
             ->orderBy('played_on')->orderBy('created_at')->orderBy('id')
@@ -63,7 +67,7 @@ class LeagueRatings
         }
         unset($line);
 
-        return ['players' => $this->players, 'deltas' => $this->deltas];
+        return ['players' => $this->players, 'deltas' => $this->deltas, 'history' => $this->history];
     }
 
     /** Résultat attendu du côté de force $ra face à $rb (entre 0 et 1). */
@@ -129,6 +133,11 @@ class LeagueRatings
                     $line["goals_as_{$post}"] += $goals;
                 }
                 $this->deltas[$game->id][$side[$post]] = (int) round($delta);
+                $this->history[$side[$post]][] = [
+                    'game_id' => $game->id,
+                    'played_on' => $game->played_on->toDateString(),
+                    'elo' => (int) round($line['elo']),
+                ];
 
                 $postLine = &$line[$post];
                 $postLine['elo'] += self::kFactor($postLine['games']) * $margin * $postSurprise;

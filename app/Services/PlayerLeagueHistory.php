@@ -54,6 +54,13 @@ class PlayerLeagueHistory
                 'elo' => $line['elo'],
                 'games' => $line['games'],
                 'wins' => $line['wins'],
+                // Elo général après chaque match (départ à START), et record.
+                'start' => LeagueRatings::START,
+                'peak' => max(array_column($computed['history'][$id] ?? [], 'elo') ?: [LeagueRatings::START]),
+                'history' => array_map(
+                    fn ($h) => ['played_on' => $h['played_on'], 'elo' => $h['elo']],
+                    $computed['history'][$id] ?? [],
+                ),
             ];
         }
 

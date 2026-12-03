@@ -325,6 +325,11 @@ class LeagueTest extends TestCase
         $this->assertSame(LeagueRatings::MIN_GAMES, $data['partners'][0]['wins']);
         $this->assertSame('Hiver', $data['league_seasons'][0]['name']);
         $this->assertContains($data['league_seasons'][0]['rank'], [1, 2]);
+        // Courbe : un point par match, qui finit sur l'Elo du classement.
+        $season = $data['league_seasons'][0];
+        $this->assertCount(LeagueRatings::MIN_GAMES, $season['history']);
+        $this->assertSame($season['elo'], end($season['history'])['elo']);
+        $this->assertSame(max(array_column($season['history'], 'elo')), $season['peak']);
 
         $list = collect($this->getJson('/api/players')->json('data'))->keyBy('name');
         $this->assertSame(LeagueRatings::MIN_GAMES, $list['Lea']['stats']['wins']);
