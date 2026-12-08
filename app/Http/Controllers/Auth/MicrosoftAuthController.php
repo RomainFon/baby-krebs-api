@@ -12,10 +12,9 @@ use Laravel\Socialite\Facades\Socialite;
 // Déclaré dans routes/web.php (pas api.php) : voir le commentaire sur ces
 // routes.
 //
-// Accès fermé : aucune création de compte à la volée. La connexion Microsoft
-// ne fonctionne que si l'email du compte Microsoft correspond à un admin déjà
-// existant (créé avec `php artisan baby:create-admin`) : la table users fait
-// office de liste blanche.
+// Liste blanche (décision du 2026-12-03) : seuls les comptes créés par un
+// admin (Admin › Joueurs (bouton « Donner l’accès »), email + joueur rattaché) peuvent se connecter. Un
+// compte Microsoft inconnu est refusé, quel que soit le tenant.
 class MicrosoftAuthController extends Controller
 {
     public function redirect(): RedirectResponse
@@ -25,7 +24,8 @@ class MicrosoftAuthController extends Controller
 
     public function callback(): RedirectResponse
     {
-        $login = config('app.frontend_url').'/login';
+        $front = config('app.frontend_url');
+        $login = $front.'/login';
 
         try {
             $microsoftUser = Socialite::driver('microsoft')->user();
@@ -58,6 +58,6 @@ class MicrosoftAuthController extends Controller
         Auth::login($user, remember: true);
         request()->session()->regenerate();
 
-        return redirect(config('app.frontend_url').'/admin');
+        return redirect($front.($user->is_admin ? '/admin' : '/ligue'));
     }
 }

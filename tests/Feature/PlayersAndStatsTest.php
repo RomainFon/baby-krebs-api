@@ -119,6 +119,7 @@ class PlayersAndStatsTest extends TestCase
         $global = $this->getJson('/api/stats')->assertOk()->json('data');
         $this->assertSame(1, $global['fanny_victim']['stats']['fannys_taken']);
         $this->assertNotNull($global['most_titles']);
+        $this->assertSame($stats['stats']['played'], $global['most_games']['stats']['played']);
 
         $list = $this->getJson('/api/tournaments')->json('data.0');
         $this->assertNotNull($list['champion']);

@@ -30,7 +30,19 @@ class UserFactory extends Factory
             'email_verified_at' => now(),
             'password' => static::$password ??= Hash::make('password'),
             'remember_token' => Str::random(10),
+            // Historiquement tous les comptes sont admins : les tests existants
+            // s'appuient dessus. `player()` pour un compte joueur.
+            'is_admin' => true,
         ];
+    }
+
+    public function player(?int $playerId = null): static
+    {
+        return $this->state(fn (array $attributes) => [
+            'is_admin' => false,
+            'password' => null,
+            'player_id' => $playerId,
+        ]);
     }
 
     /**

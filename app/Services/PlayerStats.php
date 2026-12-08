@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\Game;
 use App\Models\GameGoal;
+use App\Models\LeagueGame;
 use App\Models\Player;
 use App\Models\Team;
 use Illuminate\Support\Collection;
@@ -151,6 +152,56 @@ class PlayerStats
             unset($s);
         }
 
+        return $this->finalize($stats);
+    }
+
+    /**
+     * Ajoute aux stats de tournoi les matchs de ligue comptés (toutes
+     * saisons) : pour l'accueil, « tous matchs confondus ». Les pages
+     * joueurs restent sur les tournois seuls.
+     */
+    public function withLeague(array $stats): array
+    {
+        foreach (LeagueGame::query()->counted()->get() as $game) {
+            foreach (['a' => 'b', 'b' => 'a'] as $own => $other) {
+                $for = $game->{"score_{$own}"};
+                $against = $game->{"score_{$other}"};
+                $won = $for > $against;
+                foreach (['keeper', 'attacker'] as $post) {
+                    $id = $game->{"{$own}_{$post}_id"};
+                    $s = &$stats[$id];
+                    $s ??= array_fill_keys(array_keys(reset($stats) ?: []), 0);
+                    $s['played']++;
+                    $s['goals_for'] += $for;
+                    $s['goals_against'] += $against;
+                    $won ? $s['wins']++ : $s['losses']++;
+                    $s['fannys_given'] += (int) ($against === 0);
+                    $s['fannys_taken'] += (int) ($for === 0);
+                    $s["games_as_{$post}"]++;
+                    if ($won) {
+                        $s["wins_as_{$post}"]++;
+                    }
+                    if ($post === 'keeper') {
+                        $s['goals_conceded_as_keeper'] += $against;
+                    }
+                    $goals = $game->{"{$own}_{$post}_goals"};
+                    if ($goals !== null) {
+                        $s['games_with_goals']++;
+                        $s['goals_scored'] += $goals;
+                        $s["goals_scored_as_{$post}"] += $goals;
+                        $s["games_with_goals_as_{$post}"]++;
+                    }
+                    unset($s);
+                }
+            }
+        }
+
+        return $this->finalize($stats);
+    }
+
+    /** Champs calculés (différence, pourcentages). */
+    private function finalize(array $stats): array
+    {
         foreach ($stats as &$s) {
             $s['goal_diff'] = $s['goals_for'] - $s['goals_against'];
             $s['win_rate'] = $s['played'] ? round($s['wins'] / $s['played'], 3) : 0.0;

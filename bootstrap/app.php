@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Middleware\EnsureAdmin;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
@@ -18,6 +19,8 @@ return Application::configure(basePath: dirname(__DIR__))
         // doit faire confiance à X-Forwarded-Proto/Host. Sans risque : nginx
         // n'est joignable que depuis le réseau Docker de Traefik.
         $middleware->trustProxies(at: '*');
+
+        $middleware->alias(['admin' => EnsureAdmin::class]);
 
         $middleware->api(prepend: [
             EnsureFrontendRequestsAreStateful::class,

@@ -7,6 +7,7 @@ use App\Http\Requests\PlayerRequest;
 use App\Models\Game;
 use App\Models\GameGoal;
 use App\Models\Player;
+use App\Services\PlayerLeagueHistory;
 use App\Services\PlayerStats;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Response;
@@ -14,11 +15,11 @@ use Illuminate\Validation\ValidationException;
 
 class PlayerController extends Controller
 {
-    // Public : liste des joueurs avec leurs stats (sert aussi à
-    // l'autocomplétion des noms côté admin).
+    // Public : liste des joueurs avec leurs stats, tournois + ligue (sert
+    // aussi à l'autocomplétion des noms côté admin).
     public function index(PlayerStats $stats): JsonResponse
     {
-        $all = $stats->all();
+        $all = $stats->withLeague($stats->all());
 
         return response()->json([
             'data' => Player::query()->orderBy('name')->get(['id', 'name'])
@@ -26,8 +27,10 @@ class PlayerController extends Controller
         ]);
     }
 
-    public function show(Player $player, PlayerStats $stats): JsonResponse
+    // Fiche joueur : stats et matchs tous confondus (tournois + ligue).
+    public function show(Player $player, PlayerStats $stats, PlayerLeagueHistory $history): JsonResponse
     {
+        $league = $history->for($player);
         $teams = $stats->teams()->filter(
             fn ($team) => in_array($player->id, $stats->playerIds($team), true),
         );
@@ -43,14 +46,13 @@ class PlayerController extends Controller
 
         $games = $stats->games()
             ->filter(fn (Game $g) => in_array($g->team_a_id, $teamIds, true) || in_array($g->team_b_id, $teamIds, true))
-            ->sortByDesc(fn (Game $g) => $g->played_at?->timestamp ?? 0)
-            ->values()
             ->map(function (Game $g) use ($teamIds, $allTeams, $personalGoals, $player) {
                 $isA = in_array($g->team_a_id, $teamIds, true);
                 $own = $allTeams->get($isA ? $g->team_a_id : $g->team_b_id);
                 $opponent = $allTeams->get($isA ? $g->team_b_id : $g->team_a_id);
 
                 return [
+                    'kind' => 'tournament',
                     'id' => $g->id,
                     'number' => $g->number,
                     'stage' => $g->stage,
@@ -74,7 +76,10 @@ class PlayerController extends Controller
                 ];
             });
 
-        // Bilan par coéquipier : avec qui ça marche le mieux.
+        $games = $games->values()->concat($league['games'])
+            ->sortByDesc(fn ($g) => $g['played_at'] ?? '')->values();
+
+        // Bilan par coéquipier (tournois + ligue) : avec qui ça marche le mieux.
         $partners = $teams->groupBy($partnerOf, preserveKeys: true)->map(function ($partnerTeams, $partnerId) use ($stats, $players) {
             $ids = $partnerTeams->keys()->all();
             $played = $stats->games()->filter(fn (Game $g) => in_array($g->team_a_id, $ids, true) || in_array($g->team_b_id, $ids, true));
@@ -86,12 +91,19 @@ class PlayerController extends Controller
                 'played' => $played->count(),
                 'wins' => $wins,
             ];
-        })->sortByDesc('played')->values();
+        });
+        foreach ($league['partners'] as $partnerId => $line) {
+            $row = $partners->get($partnerId) ?? ['id' => $partnerId, 'name' => $players[$partnerId] ?? '?', 'played' => 0, 'wins' => 0];
+            $row['played'] += $line['played'];
+            $row['wins'] += $line['wins'];
+            $partners->put($partnerId, $row);
+        }
+        $partners = $partners->sortByDesc('played')->values();
 
         return response()->json(['data' => [
             'id' => $player->id,
             'name' => $player->name,
-            'stats' => $stats->all()[$player->id],
+            'stats' => $stats->withLeague($stats->all())[$player->id],
             'teams' => $teams->sortByDesc('tournament_id')->values()->map(fn ($team) => [
                 'id' => $team->id,
                 'name' => $team->name,
@@ -102,6 +114,8 @@ class PlayerController extends Controller
             ]),
             'partners' => $partners,
             'games' => $games,
+            // Bilan par saison de ligue, la plus récente d'abord.
+            'league_seasons' => $league['seasons'],
         ]]);
     }
 
@@ -125,6 +139,9 @@ class PlayerController extends Controller
     {
         if ($player->isInATeam()) {
             throw ValidationException::withMessages(['player' => "{$player->name} fait partie d'une équipe : impossible de le supprimer."]);
+        }
+        if ($player->hasLeagueGames()) {
+            throw ValidationException::withMessages(['player' => "{$player->name} a joué des matchs de ligue : impossible de le supprimer."]);
         }
         $player->delete();
 
