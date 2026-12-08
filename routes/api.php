@@ -23,13 +23,14 @@ Route::get('/stats', [StatsController::class, 'index']);
 Route::get('/teams/{team}/logo', [TeamController::class, 'showLogo'])->name('teams.logo');
 Route::get('/seasons', [SeasonController::class, 'index']);
 Route::get('/seasons/{season}', [SeasonController::class, 'show']);
+// Saisie publique d'un match de ligue (sans compte : anonyme, à confirmer).
+Route::post('/seasons/{season}/games', [LeagueGameController::class, 'store'])->middleware('throttle:20,1');
 
 // Compte connecté (admin ou joueur) : ligue.
 Route::middleware('auth:sanctum')->group(function () {
     Route::post('/logout', [AuthController::class, 'logout']);
     Route::get('/user', [AuthController::class, 'me']);
 
-    Route::post('/seasons/{season}/games', [LeagueGameController::class, 'store']);
     Route::post('/league-games/{leagueGame}/confirm', [LeagueGameController::class, 'confirm']);
     Route::post('/league-games/{leagueGame}/dispute', [LeagueGameController::class, 'dispute']);
     Route::delete('/league-games/{leagueGame}', [LeagueGameController::class, 'destroy']);

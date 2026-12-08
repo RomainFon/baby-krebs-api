@@ -73,7 +73,10 @@ class SeasonDetailResource extends SeasonResource
                 'status' => $g->status,
                 // Compte pour l'Elo (confirmé, ou validé faute de réponse en 48 h).
                 'counted' => $g->isCounted(),
-                'auto_confirm_at' => $g->autoConfirmAt()->toIso8601String(),
+                // Validation automatique ; null pour une saisie anonyme (jamais toute seule).
+                'auto_confirm_at' => $g->autoConfirmAt()?->toIso8601String(),
+                // Saisi sans compte (ou par un compte hors du match).
+                'anonymous' => $g->anonymous,
                 // Côté de celui qui a saisi : c'est l'autre côté qui confirme.
                 'created_side' => $g->creatorSide(),
                 'created_by_name' => $g->creator?->name,

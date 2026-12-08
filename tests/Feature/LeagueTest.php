@@ -143,17 +143,54 @@ class LeagueTest extends TestCase
     {
         $url = "/api/seasons/{$this->season->id}/games";
 
-        // Il faut avoir joué le match.
-        $this->actingAs($this->u['max'])->postJson($url, $this->payload())->assertUnprocessable();
         // 4 joueurs différents, score valide, date dans la saison et pas future.
         $this->actingAs($this->u['romain'])->postJson($url, $this->payload(['b_keeper_id' => $this->p['lea']->id]))->assertUnprocessable();
         $this->actingAs($this->u['romain'])->postJson($url, $this->payload(['score_a' => 11]))->assertUnprocessable();
         $this->actingAs($this->u['romain'])->postJson($url, $this->payload(['score_a' => 8]))->assertUnprocessable();
         $this->actingAs($this->u['romain'])->postJson($url, $this->payload(['played_on' => '2026-12-11']))->assertUnprocessable();
         $this->actingAs($this->u['romain'])->postJson($url, $this->payload(['played_on' => '2026-11-30']))->assertUnprocessable();
-        // Visiteur.
+        // Visiteur : mêmes règles.
         auth()->forgetGuards();
-        $this->postJson($url, $this->payload())->assertUnauthorized();
+        $this->postJson($url, $this->payload(['score_a' => 8]))->assertUnprocessable();
+    }
+
+    public function test_anyone_can_enter_a_game_but_it_never_auto_confirms(): void
+    {
+        $url = "/api/seasons/{$this->season->id}/games";
+
+        // Visiteur sans compte : enregistré, en attente, anonyme, sans échéance.
+        $this->postJson($url, $this->payload())
+            ->assertSuccessful()
+            ->assertJsonPath('data.games.0.status', LeagueGame::STATUS_PENDING)
+            ->assertJsonPath('data.games.0.anonymous', true)
+            ->assertJsonPath('data.games.0.auto_confirm_at', null)
+            ->assertJsonPath('data.games.0.created_side', null);
+        $anonymous = LeagueGame::query()->latest('id')->first();
+        $this->assertNull($anonymous->created_by);
+
+        // Compte connecté qui n'a pas joué : saisie anonyme aussi.
+        $this->actingAs($this->u['max'])->postJson($url, $this->payload())->assertSuccessful();
+        $byOutsider = LeagueGame::query()->latest('id')->first();
+        $this->assertTrue($byOutsider->anonymous);
+        // Joueur du match : saisie classique.
+        $this->assertFalse($this->enter('romain')->anonymous);
+
+        // Jamais validé tout seul, même longtemps après.
+        $this->travel(30)->days();
+        $this->assertFalse($anonymous->fresh()->isCounted());
+        $ranking = $this->ranking();
+        $this->assertSame(1, $ranking['Romain']['games'], 'Seule la saisie classique compte au bout de 48 h');
+
+        // N'importe lequel des 4 joueurs peut répondre, même du côté « gagnant ».
+        $this->actingAs($this->u['max'])->postJson("/api/league-games/{$anonymous->id}/confirm")->assertForbidden();
+        $this->actingAs($this->u['lea'])->postJson("/api/league-games/{$anonymous->id}/confirm")
+            ->assertOk();
+        $this->assertSame(2, $this->ranking()['Romain']['games']);
+        $this->actingAs($this->u['hugo'])->postJson("/api/league-games/{$byOutsider->id}/dispute")->assertOk();
+
+        // Personne ne peut supprimer une saisie anonyme, sauf un admin.
+        $this->actingAs($this->u['max'])->deleteJson("/api/league-games/{$byOutsider->id}")->assertForbidden();
+        $this->actingAs(User::factory()->create())->deleteJson("/api/league-games/{$byOutsider->id}")->assertOk();
     }
 
     public function test_scorers_are_optional_per_side_and_must_match_the_score(): void

@@ -9,38 +9,43 @@ use App\Models\LeagueGame;
 use App\Models\Season;
 use App\Models\User;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
 /**
  * Matchs de ligue. Un joueur saisit un match auquel il a participé (en
  * attente), un adversaire le confirme ou le conteste ; un admin saisit,
- * corrige, tranche ou supprime n'importe quel match.
+ * corrige, tranche ou supprime n'importe quel match. Saisie publique : sans
+ * compte (ou par un compte hors du match), le match est anonyme et attend
+ * qu'un des 4 joueurs le confirme, sans validation au bout de 48 h.
  */
 class LeagueGameController extends Controller
 {
     public function store(LeagueGameRequest $request, Season $season): SeasonDetailResource
     {
-        /** @var User $user */
+        // Route publique : compte connecté s'il y en a un (session Sanctum),
+        // lu comme le ferait le middleware auth:sanctum.
+        Auth::shouldUse('sanctum');
+        /** @var User|null $user */
         $user = $request->user();
+        $isAdmin = (bool) $user?->is_admin;
         $data = $request->validated();
 
-        if (! $user->is_admin) {
-            if ($season->status() !== Season::STATUS_CURRENT) {
-                throw ValidationException::withMessages(['played_on' => 'Cette saison n\'est pas en cours.']);
-            }
-            $ids = array_map(fn ($f) => (int) $data[$f], LeagueGameRequest::PLAYER_FIELDS);
-            if (! $user->player_id || ! in_array($user->player_id, $ids, true)) {
-                throw ValidationException::withMessages(['a_keeper_id' => 'Tu ne peux saisir que des matchs auxquels tu as joué.']);
-            }
+        if (! $isAdmin && $season->status() !== Season::STATUS_CURRENT) {
+            throw ValidationException::withMessages(['played_on' => 'Cette saison n\'est pas en cours.']);
         }
+        $ids = array_map(fn ($f) => (int) $data[$f], LeagueGameRequest::PLAYER_FIELDS);
+        $plays = $user?->player_id && in_array($user->player_id, $ids, true);
 
         $season->games()->create($data + [
-            'created_by' => $user->id,
+            'created_by' => $user?->id,
+            // Ni admin ni joueur du match : il faudra qu'un des 4 confirme.
+            'anonymous' => ! $isAdmin && ! $plays,
             // Saisi par un admin : confirmé d'office.
-            'status' => $user->is_admin ? LeagueGame::STATUS_CONFIRMED : LeagueGame::STATUS_PENDING,
-            'confirmed_by' => $user->is_admin ? $user->id : null,
-            'confirmed_at' => $user->is_admin ? now() : null,
+            'status' => $isAdmin ? LeagueGame::STATUS_CONFIRMED : LeagueGame::STATUS_PENDING,
+            'confirmed_by' => $isAdmin ? $user->id : null,
+            'confirmed_at' => $isAdmin ? now() : null,
         ]);
 
         return new SeasonDetailResource($season);
@@ -87,7 +92,7 @@ class LeagueGameController extends Controller
     {
         /** @var User $user */
         $user = $request->user();
-        $ownPending = $leagueGame->created_by === $user->id && ! $leagueGame->isCounted();
+        $ownPending = ! $leagueGame->anonymous && $leagueGame->created_by === $user->id && ! $leagueGame->isCounted();
         abort_unless($user->is_admin || $ownPending, 403, 'Seul un admin peut supprimer ce match.');
 
         $season = $leagueGame->season;
@@ -96,7 +101,10 @@ class LeagueGameController extends Controller
         return new SeasonDetailResource($season);
     }
 
-    /** Confirmer / contester : un joueur du côté adverse à celui qui a saisi, tant que le match est en attente. */
+    /**
+     * Confirmer / contester : un joueur du côté adverse à celui qui a saisi,
+     * tant que le match est en attente. Saisie anonyme : n'importe lequel des 4.
+     */
     private function ensureCanAnswer(User $user, LeagueGame $game): void
     {
         if ($game->status !== LeagueGame::STATUS_PENDING || $game->isCounted()) {
