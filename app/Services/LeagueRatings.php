@@ -20,6 +20,12 @@ use App\Models\Season;
  *   saisis (pour une moyenne honnête) ; sans effet sur l'Elo.
  * - Même calcul par poste : Elo attaquant / défenseur, la force d'un côté
  *   étant alors (Elo attaquant de l'attaquant + Elo défenseur du gardien) / 2.
+ * - Elo des duos (demande du 2026-12-08) : chaque paire de joueurs, quel que
+ *   soit le poste, a son Elo, qui part à START comme tout le monde (pas de la
+ *   moyenne de ses joueurs : ça avantagerait les forts). La force d'en face
+ *   est celle des adversaires en Elo individuel, plus fiable que l'Elo de
+ *   leur duo, souvent nouveau. Même K (provisoire sur les premiers matchs du
+ *   duo) et même écart de score. Classé à partir de MIN_GAMES matchs ensemble.
  */
 class LeagueRatings
 {
@@ -36,6 +42,9 @@ class LeagueRatings
     /** @var array<int, array<string, mixed>> */
     private array $players = [];
 
+    /** @var array<string, array<string, mixed>> Elo des duos, clé « petitId-grandId » */
+    private array $duos = [];
+
     /** @var array<int, array<int, int>> gain de chaque joueur, par match */
     private array $deltas = [];
 
@@ -43,11 +52,12 @@ class LeagueRatings
     private array $history = [];
 
     /**
-     * @return array{players: array<int, array<string, mixed>>, deltas: array<int, array<int, int>>, history: array<int, list<array{game_id:int, played_on:string, elo:int}>>}
+     * @return array{players: array<int, array<string, mixed>>, duos: array<string, array<string, mixed>>, deltas: array<int, array<int, int>>, history: array<int, list<array{game_id:int, played_on:string, elo:int}>>}
      */
     public function compute(Season $season): array
     {
         $this->players = [];
+        $this->duos = [];
         $this->deltas = [];
         $this->history = [];
 
@@ -66,8 +76,12 @@ class LeagueRatings
             }
         }
         unset($line);
+        foreach ($this->duos as &$duo) {
+            $duo['elo'] = (int) round($duo['elo']);
+        }
+        unset($duo);
 
-        return ['players' => $this->players, 'deltas' => $this->deltas, 'history' => $this->history];
+        return ['players' => $this->players, 'duos' => $this->duos, 'deltas' => $this->deltas, 'history' => $this->history];
     }
 
     /** Résultat attendu du côté de force $ra face à $rb (entre 0 et 1). */
@@ -116,6 +130,19 @@ class LeagueRatings
             $postSurprise = $side['result'] - self::expected($byPost[$key], $byPost[$other]);
             $won = $side['result'] === 1.0;
 
+            // Duo : sa force (Elo du duo) face aux adversaires en Elo individuel.
+            $duo = &$this->duo($side['keeper'], $side['attacker']);
+            $duoDelta = self::kFactor($duo['games']) * $margin
+                * ($side['result'] - self::expected($duo['elo'], $overall[$other]));
+            $duo['elo'] += $duoDelta;
+            $duo['games']++;
+            $duo['wins'] += (int) $won;
+            $duo['losses'] += (int) ! $won;
+            $duo['goals_for'] += $side['for'];
+            $duo['goals_against'] += $side['against'];
+            $duo['last_delta'] = (int) round($duoDelta);
+            unset($duo);
+
             foreach (['keeper', 'attacker'] as $post) {
                 $line = &$this->players[$side[$post]];
 
@@ -147,6 +174,29 @@ class LeagueRatings
                 unset($line, $postLine);
             }
         }
+    }
+
+    /** Clé d'un duo, indépendante des postes. */
+    public static function duoKey(int $a, int $b): string
+    {
+        return min($a, $b).'-'.max($a, $b);
+    }
+
+    /** @return array<string, mixed> */
+    private function &duo(int $a, int $b): array
+    {
+        $this->duos[self::duoKey($a, $b)] ??= [
+            'players' => [min($a, $b), max($a, $b)],
+            'elo' => (float) self::START,
+            'games' => 0,
+            'wins' => 0,
+            'losses' => 0,
+            'goals_for' => 0,
+            'goals_against' => 0,
+            'last_delta' => null,
+        ];
+
+        return $this->duos[self::duoKey($a, $b)];
     }
 
     private function ensure(int $playerId): void

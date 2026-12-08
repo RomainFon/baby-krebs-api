@@ -197,6 +197,40 @@ class LeagueTest extends TestCase
         $this->assertSame(1020, $this->ranking()['Romain']['elo']);
     }
 
+    public function test_duo_elo_starts_at_1000_and_faces_individual_elo(): void
+    {
+        $admin = User::factory()->create();
+        $post = fn (array $override = []) => $this->actingAs($admin)
+            ->postJson("/api/seasons/{$this->season->id}/games", $this->payload($override))
+            ->assertSuccessful();
+
+        // 1) Romain + Léa battent Hugo + Zoé 10-9, tout le monde à 1000 : ±20.
+        $post();
+        // 2) Romain + Max (nouveau duo, à 1000 même si Romain est à 1020)
+        //    battent Hugo + Zoé (980 chacun en individuel) 10-9.
+        $post(['a_attacker_id' => $this->p['max']->id]);
+
+        $duos = collect($this->getJson("/api/seasons/{$this->season->id}")->assertOk()->json('data.duos'))
+            ->keyBy(fn ($d) => $d['players'][0]['name'].'+'.$d['players'][1]['name']);
+
+        $this->assertCount(3, $duos);
+        // Le poste ne compte pas : un seul duo Romain + Léa.
+        $this->assertSame(1020, $duos['Romain+Lea']['elo']);
+        $this->assertSame(1, $duos['Romain+Lea']['games']);
+        // 40 × (1 − attendu(1000 contre 980)) ≈ +19.
+        $this->assertSame(1019, $duos['Romain+Max']['elo']);
+        $this->assertSame(19, $duos['Romain+Max']['last_delta']);
+        // Hugo + Zoé : −20, puis 40 × (0 − attendu(980 contre 1010)) ≈ −18.
+        $this->assertSame(962, $duos['Hugo+Zoe']['elo']);
+        $this->assertSame(2, $duos['Hugo+Zoe']['losses']);
+        $this->assertSame(18, $duos['Hugo+Zoe']['goals_for']);
+
+        // Synergie = Elo du duo − moyenne de l'Elo de ses 2 joueurs
+        // (Romain ≈ 1038, Max ≈ 1018) : ≈ −9.
+        $this->assertSame(-9, $duos['Romain+Max']['synergy']);
+        $this->assertFalse($duos['Romain+Max']['ranked'], 'Classé à partir de 5 matchs ensemble');
+    }
+
     public function test_players_cannot_log_in_with_a_password(): void
     {
         // Requête « SPA » (Referer connu) : Sanctum démarre la session.

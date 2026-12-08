@@ -34,9 +34,27 @@ class SeasonDetailResource extends SeasonResource
             ->sortBy([['elo', 'desc'], ['games', 'desc']])
             ->values();
 
+        // Duos : Elo du duo et synergie = Elo du duo − moyenne de l'Elo
+        // général de ses 2 joueurs (> 0 : meilleurs ensemble que séparément).
+        $duos = collect($ratings['duos'])
+            ->map(function (array $line) use ($names, $ratings) {
+                [$p1, $p2] = $line['players'];
+
+                return ['players' => [
+                    ['id' => $p1, 'name' => $names[$p1] ?? '?'],
+                    ['id' => $p2, 'name' => $names[$p2] ?? '?'],
+                ]] + $line + [
+                    'synergy' => (int) round($line['elo'] - ($ratings['players'][$p1]['elo'] + $ratings['players'][$p2]['elo']) / 2),
+                    'ranked' => $line['games'] >= LeagueRatings::MIN_GAMES,
+                ];
+            })
+            ->sortBy([['elo', 'desc'], ['games', 'desc']])
+            ->values();
+
         return parent::toArray($request) + [
             'games_count' => $games->count(),
             'ranking' => $ranking,
+            'duos' => $duos,
             'players' => $playerIds->map(fn ($id) => ['id' => $id, 'name' => $names[$id] ?? '?'])->sortBy('name')->values(),
             'games' => $games->map(fn (LeagueGame $g) => [
                 'id' => $g->id,
