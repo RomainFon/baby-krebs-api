@@ -57,6 +57,11 @@ return [
     // URL du SPA : cible des redirections après la connexion SSO Microsoft.
     'frontend_url' => env('FRONTEND_URL', 'http://localhost:5196'),
 
+    // Connexion par mot de passe (admins) : coupée en production, où seule la
+    // connexion Microsoft est proposée. PASSWORD_LOGIN=true la rouvre en
+    // secours (secret Azure expiré, panne Microsoft...).
+    'password_login' => (bool) env('PASSWORD_LOGIN', env('APP_ENV', 'production') !== 'production'),
+
     /*
     |--------------------------------------------------------------------------
     | Application Timezone

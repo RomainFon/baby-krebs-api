@@ -30,7 +30,20 @@ class User extends Authenticatable
             'email_verified_at' => 'datetime',
             'password' => 'hashed',
             'is_admin' => 'boolean',
+            'last_seen_at' => 'datetime',
         ];
+    }
+
+    /**
+     * Note la dernière connexion. Appelé à chaque ouverture du site par un
+     * compte connecté, pas seulement au passage par Microsoft : la session
+     * restant ouverte, cette date-là ne bougerait presque jamais.
+     */
+    public function markSeen(): void
+    {
+        $this->timestamps = false;
+        $this->forceFill(['last_seen_at' => now()])->save();
+        $this->timestamps = true;
     }
 
     /** Joueur rattaché au compte (saisie et confirmation des matchs de ligue). */

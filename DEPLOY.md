@@ -98,11 +98,13 @@ redémarre tout seul jusqu'à ce qu'il le soit.
 ## 6. Compte admin
 
 ```bash
-docker compose -f docker-compose.prod.yml --env-file .env.prod exec api php artisan baby:create-admin --email=romain.fon974@gmail.com --name=Romain
+docker compose -f docker-compose.prod.yml --env-file .env.prod exec api php artisan baby:create-admin --email=<email Microsoft de l'admin> --name=Romain
 ```
 
 Le mot de passe (8 caractères minimum) est demandé en interactif, il ne
-passe donc pas par l'historique du shell. **Ne jamais lancer `db:seed` en
+passe donc pas par l'historique du shell. En production il ne sert qu'en
+secours (voir « Connexion Microsoft ») : l'admin se connecte avec Microsoft,
+avec l'email donné ici. **Ne jamais lancer `db:seed` en
 prod** : le seeder crée un admin de dev au mot de passe connu, plus des
 tournois de démo.
 
@@ -113,11 +115,12 @@ Voir le `DEPLOY.md` de baby-krebs-client.
 ## Vérification finale
 
 ```bash
-curl -s https://baby-footenor.tenorsolutions.com/api/session   # → {"data":null}
+curl -s https://baby-footenor.tenorsolutions.com/api/session   # → {"data":null,"password_login":false}
 curl -s https://baby-footenor.tenorsolutions.com/api/tournaments
 ```
 
-Puis sur le site : « Se connecter » avec le compte de l'étape 6, et créer les
+Puis sur le site : « Se connecter avec Microsoft » avec le compte de l'étape 6 (configurer
+d'abord Microsoft, section suivante), et créer les
 joueurs et le premier tournoi depuis l'admin.
 
 ## Connexion Microsoft (SSO)
@@ -127,7 +130,13 @@ créé un compte** (Admin › Joueurs (bouton « Donner l’accès ») : email +
 Microsoft inconnu est refusé, quel que soit le tenant. Un compte joueur peut
 saisir et confirmer ses matchs de ligue, rien de plus. Les admins (créés
 avec `baby:create-admin`, ou dans Admin › Joueurs (bouton « Donner l’accès »)) gardent la main sur le
-reste. La connexion par mot de passe est réservée aux admins, en secours.
+reste.
+
+La connexion par mot de passe est **désactivée en production**. En secours
+(secret Azure expiré, panne Microsoft), ajouter `PASSWORD_LOGIN=true` dans
+`.env.prod` puis `./deploy.sh` : le formulaire réapparaît, pour les admins
+seulement. Pour définir ou changer un mot de passe : `baby:create-admin`
+(étape 6) avec l'email du compte. Retirer la ligne ensuite.
 
 `MICROSOFT_TENANT_ID` : de préférence l'**ID de l'annuaire** de
 l'entreprise (seuls ses comptes peuvent même s'authentifier). Ce n'est plus

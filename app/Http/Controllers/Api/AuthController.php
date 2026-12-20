@@ -14,6 +14,8 @@ class AuthController extends Controller
 {
     public function login(Request $request): Response
     {
+        abort_unless(config('app.password_login'), 403, 'Connexion par mot de passe désactivée : utilise Microsoft.');
+
         $credentials = $request->validate([
             'email' => ['required', 'email'],
             'password' => ['required', 'string'],
@@ -29,6 +31,7 @@ class AuthController extends Controller
         }
 
         $request->session()->regenerate();
+        $request->user()->markSeen();
 
         return response()->noContent();
     }
@@ -49,11 +52,17 @@ class AuthController extends Controller
     }
 
     // Route publique, appelée au démarrage de la SPA : ne répond jamais 401
-    // pour un visiteur, juste {"data": null}.
+    // pour un visiteur, juste "data": null. `password_login` dit à la page de
+    // connexion si elle doit proposer le mot de passe.
     public function session(Request $request): JsonResponse
     {
         $user = $request->user('sanctum');
 
-        return response()->json(['data' => $user ? new UserResource($user) : null]);
+        $user?->markSeen();
+
+        return response()->json([
+            'data' => $user ? new UserResource($user) : null,
+            'password_login' => config('app.password_login'),
+        ]);
     }
 }
